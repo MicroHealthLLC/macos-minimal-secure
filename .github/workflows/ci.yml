@@ -1,0 +1,81 @@
+# CI for macos-minimal-secure (harden-and-audit.sh)
+#
+# Runs on every push / PR to the integration branch (the default branch), and
+# is reused by the release workflow on main.
+name: ci
+
+on:
+  push:
+    branches: [integration]
+  pull_request:
+    branches: [integration, main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: shellcheck + security
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: VERSION matches SCRIPT_VERSION (release gate)
+        run: |
+          version=$(tr -d '[:space:]' < VERSION)
+          script_version=$(sed -n 's/^readonly SCRIPT_VERSION="\(.*\)"$/\1/p' harden-and-audit.sh)
+          if [[ "$version" != "$script_version" ]]; then
+            echo "::error::VERSION ($version) != SCRIPT_VERSION in harden-and-audit.sh ($script_version)"
+            exit 1
+          fi
+      - name: bash syntax
+        run: bash -n harden-and-audit.sh
+      - name: shellcheck
+        run: |
+          docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d \
+            -x --severity=warning harden-and-audit.sh
+      - name: validate checks.json and safety invariants
+        run: python3 tests/validate.py macos
+
+  validate-macos:
+    name: macos-15 (arm64) - plutil and syntax check
+    needs: lint
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: verify Apple silicon, bash syntax, and plutil parsing
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+          /bin/bash -n harden-and-audit.sh
+          ver=$(plutil -extract version raw -o - checks.json)
+          min=$(plutil -extract supported.min_major raw -o - checks.json)
+          count=$(plutil -extract checks raw -o - checks.json)
+          test "$count" -gt 0
+          i=0
+          while [ "$i" -lt "$count" ]; do
+            id=$(plutil -extract "checks.$i.id" raw -o - checks.json)
+            type=$(plutil -extract "checks.$i.check.type" raw -o - checks.json)
+            test -n "$id" && test -n "$type"
+            i=$((i + 1))
+          done
+          mkdir -p artifacts
+          echo "Verified $count checks (policy $ver, min macOS $min) on macOS $(sw_vers -productVersion) ($(uname -m))" | tee artifacts/summary.txt
+      - name: upload validation summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-validation
+          path: artifacts
+          if-no-files-found: warn
+          retention-days: 90
