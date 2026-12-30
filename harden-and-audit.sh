@@ -60,7 +60,7 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-echo "Tueri Core macOS security guide $(field version) on macOS $ver."
+echo "Tueri Core macOS security guide v${SCRIPT_VERSION} (checks $(field version)) on macOS $ver."
 echo "Aligned with: $(field follows.workstation). Not certified by CIS."
 echo
 
